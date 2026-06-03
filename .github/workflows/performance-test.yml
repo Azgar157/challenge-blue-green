@@ -1,4 +1,4 @@
-name: Performance Test
+name: Progressive Canary Performance Test
 
 on:
   push:
@@ -7,17 +7,12 @@ on:
   pull_request:
 
 jobs:
-  performance-test:
+  progressive-canary:
     runs-on: ubuntu-latest
 
     steps:
       - name: Recuperer le code
         uses: actions/checkout@v4
-
-      - name: Lancer Blue Green
-        run: |
-          docker compose up -d
-          sleep 5
 
       - name: Installer k6
         run: |
@@ -26,8 +21,99 @@ jobs:
           sudo apt update
           sudo apt install -y k6
 
-      - name: Lancer le test de performance
-        run: k6 run tests/performance.js
+      - name: Lancer Blue Green
+        run: |
+          docker compose up -d
+          sleep 5
+
+      - name: Canary 5 pourcent Green
+        run: |
+          cat > nginx/default.conf <<'EOF'
+          upstream app_backend {
+              server blue:80 weight=95;
+              server green:80 weight=5;
+          }
+
+          server {
+              listen 80;
+
+              location / {
+                  proxy_pass http://app_backend;
+              }
+          }
+          EOF
+
+          docker compose restart proxy
+          sleep 3
+
+          echo "Migration progressive : 95% Blue / 5% Green"
+          k6 run tests/performance.js
+
+      - name: Canary 20 pourcent Green
+        run: |
+          cat > nginx/default.conf <<'EOF'
+          upstream app_backend {
+              server blue:80 weight=80;
+              server green:80 weight=20;
+          }
+
+          server {
+              listen 80;
+
+              location / {
+                  proxy_pass http://app_backend;
+              }
+          }
+          EOF
+
+          docker compose restart proxy
+          sleep 3
+
+          echo "Migration progressive : 80% Blue / 20% Green"
+          k6 run tests/performance.js
+
+      - name: Canary 50 pourcent Green
+        run: |
+          cat > nginx/default.conf <<'EOF'
+          upstream app_backend {
+              server blue:80 weight=50;
+              server green:80 weight=50;
+          }
+
+          server {
+              listen 80;
+
+              location / {
+                  proxy_pass http://app_backend;
+              }
+          }
+          EOF
+
+          docker compose restart proxy
+          sleep 3
+
+          echo "Migration progressive : 50% Blue / 50% Green"
+          k6 run tests/performance.js
+
+      - name: Rollback vers Blue si echec
+        if: failure()
+        run: |
+          cat > nginx/default.conf <<'EOF'
+          upstream app_backend {
+              server blue:80;
+          }
+
+          server {
+              listen 80;
+
+              location / {
+                  proxy_pass http://app_backend;
+              }
+          }
+          EOF
+
+          docker compose restart proxy
+          echo "Rollback effectue : retour a 100% Blue"
 
       - name: Arreter Blue Green
         if: always()
